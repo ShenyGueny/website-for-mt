@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Interactive Globe Explorer</title>
+<style>
+  :root {
+    --bg: #05080f;
+    --ocean: #0d2440;
+    --ocean-2: #133258;
+    --land: #2f4d6e;
+    --land-hover: #4f9bd6;
+    --land-active: #ffcf57;
+    --stroke: #0a1726;
+    --text: #e7eef7;
+    --muted: #8aa0ba;
+    --panel: rgba(10, 18, 30, 0.92);
+    --accent: #4f9bd6;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    overflow: hidden;
+  }
+
+  #app { position: relative; width: 100vw; height: 100vh; }
+
+  /* Starfield background */
+  #stars {
+    position: absolute; inset: 0;
+    pointer-events: none;   /* decorative only — must not intercept globe interaction */
+    background:
+      radial-gradient(1px 1px at 20% 30%, #fff, transparent),
+      radial-gradient(1px 1px at 60% 70%, #cdd, transparent),
+      radial-gradient(1.5px 1.5px at 80% 20%, #fff, transparent),
+      radial-gradient(1px 1px at 35% 80%, #bcd, transparent),
+      radial-gradient(1px 1px at 90% 55%, #fff, transparent),
+      radial-gradient(1.5px 1.5px at 12% 65%, #def, transparent),
+      radial-gradient(1px 1px at 48% 12%, #fff, transparent);
+    background-repeat: no-repeat;
+    opacity: 0.7;
+  }
+
+  svg { display: block; cursor: grab; }
+  svg.dragging { cursor: grabbing; }
+
+  .graticule { fill: none; stroke: #2a4a6e; stroke-width: 0.4; stroke-opacity: 0.5; }
+  .sphere-fill { fill: url(#ocean-grad); }
+  .sphere-stroke { fill: none; stroke: #1c3a5e; stroke-width: 1; }
+
+  .country {
+    fill: var(--land);
+    stroke: var(--stroke);
+    stroke-width: 0.3;
+    cursor: pointer;
+    transition: fill 0.12s ease;
+  }
+  .country:hover { fill: var(--land-hover); }
+  .country.active { fill: var(--land-active); stroke: #b8860b; stroke-width: 0.6; }
+
+  /* Header */
+  .header {
+    position: absolute; top: 0; left: 0; right: 0;
+    padding: 20px 26px;
+    display: flex; align-items: baseline; gap: 14px;
+    pointer-events: none;
+    background: linear-gradient(180deg, rgba(5,8,15,0.85), transparent);
+  }
+  .header h1 { font-size: 19px; font-weight: 650; letter-spacing: 0.3px; }
+  .header .sub { font-size: 13px; color: var(--muted); }
+
+  /* Hover tooltip following cursor */
+  #tooltip {
+    position: absolute;
+    pointer-events: none;
+    background: var(--panel);
+    border: 1px solid rgba(79,155,214,0.4);
+    border-radius: 8px;
+    padding: 7px 11px;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    transform: translate(-50%, calc(-100% - 14px));
+    opacity: 0;
+    transition: opacity 0.12s ease;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.5);
+    z-index: 20;
+  }
+  #tooltip.show { opacity: 1; }
+  #tooltip .flag { margin-right: 6px; }
+
+  /* Detail overlay panel */
+  #overlay {
+    position: absolute;
+    top: 50%; right: 30px;
+    transform: translateY(-50%) translateX(120%);
+    width: 360px; max-width: calc(100vw - 40px);
+    max-height: 82vh; overflow-y: auto;
+    background: var(--panel);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(79,155,214,0.3);
+    border-radius: 16px;
+    padding: 22px 24px;
+    box-shadow: 0 18px 60px rgba(0,0,0,0.6);
+    opacity: 0;
+    transition: transform 0.35s cubic-bezier(0.2,0.8,0.2,1), opacity 0.3s ease;
+    z-index: 30;
+  }
+  #overlay.show { transform: translateY(-50%) translateX(0); opacity: 1; }
+
+  #overlay .close {
+    position: absolute; top: 14px; right: 16px;
+    background: none; border: none; color: var(--muted);
+    font-size: 22px; cursor: pointer; line-height: 1;
+  }
+  #overlay .close:hover { color: var(--text); }
+
+  #overlay .flag-emoji { font-size: 46px; line-height: 1; }
+  #overlay h2 { font-size: 23px; margin: 10px 0 2px; }
+  #overlay .official { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+
+  #overlay .desc {
+    font-size: 14px; line-height: 1.55; color: #cdd9e6;
+    margin-bottom: 18px;
+  }
+
+  .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+  .fact .label {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px;
+    color: var(--muted); margin-bottom: 3px;
+  }
+  .fact .value { font-size: 14px; font-weight: 600; }
+  .fact.full { grid-column: 1 / -1; }
+
+  .loading { font-size: 13px; color: var(--muted); }
+
+  /* Controls hint */
+  .hint {
+    position: absolute; bottom: 18px; left: 50%;
+    transform: translateX(-50%);
+    font-size: 12px; color: var(--muted);
+    background: rgba(10,18,30,0.7);
+    padding: 8px 16px; border-radius: 20px;
+    border: 1px solid rgba(79,155,214,0.2);
+    pointer-events: none;
+  }
+  .hint b { color: var(--accent); font-weight: 600; }
+
+  .spinner {
+    width: 16px; height: 16px;
+    border: 2px solid rgba(79,155,214,0.3);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    display: inline-block; vertical-align: middle;
+    animation: spin 0.7s linear infinite;
+    margin-right: 6px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stars"></div>
+  <div class="header">
+    <h1>🌍 Globe Explorer</h1>
+    <span class="sub">Hover to identify · Click a country for details</span>
+  </div>
+
+  <div id="tooltip"></div>
+
+  <div id="overlay">
+    <button class="close" aria-label="Close">&times;</button>
+    <div id="overlay-body"></div>
+  </div>
+
+  <div class="hint">
+    <b>Drag</b> to rotate · <b>Scroll</b> to zoom · <b>Click</b> a country
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3"></script>
+<script>
+(function () {
+  "use strict";
+
+  const app = document.getElementById("app");
+  const tooltip = document.getElementById("tooltip");
+  const overlay = document.getElementById("overlay");
+  const overlayBody = document.getElementById("overlay-body");
+  overlay.querySelector(".close").addEventListener("click", closeOverlay);
+
+  let width = window.innerWidth;
+  let height = window.innerHeight;
+
+  const svg = d3.create("svg")
+    .attr("width", width)
+    .attr("height", height)
+    .attr("viewBox", [0, 0, width, height]);
+  app.appendChild(svg.node());
+
+  // Ocean gradient + glow
+  const defs = svg.append("defs");
+  const grad = defs.append("radialGradient")
+    .attr("id", "ocean-grad")
+    .attr("cx", "35%").attr("cy", "32%").attr("r", "75%");
+  grad.append("stop").attr("offset", "0%").attr("stop-color", "#1a4675");
+  grad.append("stop").attr("offset", "60%").attr("stop-color", "#0d2440");
+  grad.append("stop").attr("offset", "100%").attr("stop-color", "#071525");
+
+  const glow = defs.append("filter").attr("id", "glow")
+    .attr("x", "-30%").attr("y", "-30%").attr("width", "160%").attr("height", "160%");
+  glow.append("feGaussianBlur").attr("stdDeviation", "8").attr("result", "b");
+  const merge = glow.append("feMerge");
+  merge.append("feMergeNode").attr("in", "b");
+  merge.append("feMergeNode").attr("in", "SourceGraphic");
+
+  // Projection
+  const projection = d3.geoOrthographic()
+    .scale(Math.min(width, height) / 2.3)
+    .translate([width / 2, height / 2])
+    .clipAngle(90)
+    .rotate([0, -10]);
+
+  const path = d3.geoPath(projection);
+  const graticule = d3.geoGraticule10();
+
+  // Atmospheric glow halo behind the globe
+  svg.append("circle")
+    .attr("class", "halo")
+    .attr("cx", width / 2).attr("cy", height / 2)
+    .attr("r", projection.scale() + 14)
+    .attr("fill", "none")
+    .attr("stroke", "#3d7fc4")
+    .attr("stroke-width", 10)
+    .attr("opacity", 0.18)
+    .attr("filter", "url(#glow)");
+
+  const sphere = svg.append("path")
+    .datum({ type: "Sphere" })
+    .attr("class", "sphere-fill")
+    .attr("d", path);
+
+  const gratPath = svg.append("path")
+    .datum(graticule)
+    .attr("class", "graticule")
+    .attr("d", path);
+
+  let countryPaths = null;
+  let activeNode = null;
+  let dataById = new Map();   // numeric ISO -> restcountries record
+
+  // Auto-rotation
+  let autoRotate = true;
+  let lastTime = d3.now();
+  const rotationSpeed = 6; // degrees / second
+
+  const timer = d3.timer(function () {
+    const now = d3.now();
+    const dt = now - lastTime;
+    lastTime = now;
+    if (autoRotate) {
+      const r = projection.rotate();
+      r[0] += rotationSpeed * dt / 1000;
+      projection.rotate(r);
+      redraw();
+    }
+  });
+
+  function redraw() {
+    sphere.attr("d", path);
+    gratPath.attr("d", path);
+    if (countryPaths) countryPaths.attr("d", path);
+  }
+
+  // ---- Load geometry FIRST so the globe is interactive immediately ----
+  // The country-detail API is fetched separately in the background; if it is
+  // slow or fails, hovering and clicking still work (just with less detail).
+  d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json")
+    .then((world) => {
+      const countries = topojson.feature(world, world.objects.countries).features;
+
+      countryPaths = svg.append("g")
+        .selectAll("path")
+        .data(countries)
+        .join("path")
+          .attr("class", "country")
+          .attr("d", path)
+          .on("mousemove", onHover)
+          .on("mouseleave", onLeave)
+          .on("click", onClick);
+
+      setupInteraction();
+    })
+    .catch(err => {
+      console.error(err);
+      tooltip.classList.add("show");
+      tooltip.style.left = "50%";
+      tooltip.style.top = "50%";
+      tooltip.textContent = "Failed to load globe geometry (check your connection).";
+    });
+
+  // Enrich with rich per-country detail in the background (joined on numeric ISO).
+  // Source: the `world-countries` dataset via jsDelivr (the same data restcountries
+  // is built from). restcountries.com itself is blocked on some networks, so we load
+  // the CDN package directly and fetch live population from the World Bank on demand.
+  fetchCountryData();
+
+  function fetchCountryData() {
+    const urls = [
+      "https://cdn.jsdelivr.net/npm/world-countries@5.0.0/countries.json",
+      "https://unpkg.com/world-countries@5.0.0/countries.json"
+    ];
+    (function tryNext(i) {
+      if (i >= urls.length) return;
+      fetch(urls[i])
+        .then(r => r.ok ? r.json() : Promise.reject())
+        .then(list => {
+          (list || []).forEach(c => { if (c.ccn3) dataById.set(String(+c.ccn3), c); });
+        })
+        .catch(() => tryNext(i + 1));
+    })(0);
+  }
+
+  // Live population from the World Bank (keyed by ISO alpha-2), most recent year.
+  function fetchPopulation(cca2) {
+    if (!cca2) return Promise.resolve(null);
+    const url = "https://api.worldbank.org/v2/country/" + cca2 +
+      "/indicator/SP.POP.TOTL?format=json&per_page=70";
+    return fetch(url)
+      .then(r => r.json())
+      .then(j => {
+        const rows = (j && j[1]) || [];
+        const hit = rows.find(row => row && row.value != null);
+        return hit ? { value: hit.value, year: hit.date } : null;
+      })
+      .catch(() => null);
+  }
+
+  // ---- Hover ----
+  function onHover(event, d) {
+    const rec = dataById.get(String(+d.id));
+    const flag = rec && rec.flag ? rec.flag + " " : "";
+    const name = (rec && rec.name && rec.name.common) || d.properties.name || "Unknown";
+    tooltip.innerHTML = '<span class="flag">' + flag + "</span>" + name;
+    tooltip.classList.add("show");
+    tooltip.style.left = event.clientX + "px";
+    tooltip.style.top = event.clientY + "px";
+  }
+
+  function onLeave() {
+    tooltip.classList.remove("show");
+  }
+
+  // ---- Click → rotate to country + show overlay ----
+  function onClick(event, d) {
+    if (suppressClick) return;
+    autoRotate = false;
+
+    if (activeNode) activeNode.classList.remove("active");
+    activeNode = this;
+    this.classList.add("active");
+
+    // Smoothly rotate globe so the country faces us
+    const centroid = d3.geoCentroid(d);
+    const r = projection.rotate();
+    d3.transition()
+      .duration(900)
+      .tween("rotate", function () {
+        const ip = d3.interpolate(r, [-centroid[0], -centroid[1], 0]);
+        return function (t) {
+          projection.rotate(ip(t));
+          redraw();
+        };
+      });
+
+    showOverlay(d);
+  }
+
+  function showOverlay(d) {
+    const rec = dataById.get(String(+d.id));
+    const name = (rec && rec.name && rec.name.common) || d.properties.name || "Unknown";
+    overlay.classList.add("show");
+
+    if (!rec) {
+      overlayBody.innerHTML =
+        '<div class="flag-emoji">🏳️</div>' +
+        '<h2>' + name + '</h2>' +
+        '<p class="desc">Country details are still loading, or aren\'t available for this territory.</p>';
+      return;
+    }
+
+    const official = (rec.name && rec.name.official) || "";
+    const capital = (rec.capital && rec.capital[0]) || "—";
+    const region = [rec.region, rec.subregion].filter(Boolean).join(" · ") || "—";
+    const area = rec.area ? d3.format(",")(rec.area) + " km²" : "—";
+    const langs = rec.languages ? Object.values(rec.languages).join(", ") : "—";
+    const currencies = rec.currencies
+      ? Object.values(rec.currencies).map(c => c.name + (c.symbol ? " (" + c.symbol + ")" : "")).join(", ")
+      : "—";
+
+    overlayBody.innerHTML =
+      '<div class="flag-emoji">' + (rec.flag || "🏳️") + '</div>' +
+      '<h2>' + name + '</h2>' +
+      '<div class="official">' + official + '</div>' +
+      '<p class="desc">' + buildDescription(rec, name) + '</p>' +
+      '<div class="facts">' +
+        fact("Capital", capital) +
+        fact("Region", region) +
+        '<div class="fact" id="pop-fact"><div class="label">Population</div>' +
+          '<div class="value"><span class="spinner"></span></div></div>' +
+        fact("Area", area) +
+        fact("Languages", langs, true) +
+        fact("Currency", currencies, true) +
+      '</div>';
+
+    // Population loads live from the World Bank, then fills its cell.
+    const reqName = name;
+    fetchPopulation(rec.cca2).then(p => {
+      const h = overlayBody.querySelector("h2");
+      if (!h || h.textContent !== reqName) return; // user picked another country meanwhile
+      const cell = document.getElementById("pop-fact");
+      if (!cell) return;
+      cell.querySelector(".value").textContent =
+        (p && p.value != null) ? d3.format(",")(p.value) + " (" + p.year + ")" : "—";
+    });
+  }
+
+  function fact(label, value, full) {
+    return '<div class="fact' + (full ? " full" : "") + '">' +
+      '<div class="label">' + label + '</div>' +
+      '<div class="value">' + value + '</div></div>';
+  }
+
+  // A readable one-paragraph summary generated from the data
+  function buildDescription(rec, name) {
+    const capital = (rec.capital && rec.capital[0]);
+    const where = rec.subregion || rec.region;
+    const langs = rec.languages ? Object.values(rec.languages) : [];
+
+    let s = name + " is " + (where ? "a country in " + where : "a country");
+    if (capital) s += ", with its capital at " + capital;
+    s += ".";
+    if (langs.length) {
+      s += " The main language" + (langs.length > 1 ? "s are " : " is ") +
+           langs.slice(0, 3).join(", ") + ".";
+    }
+    if (rec.landlocked) s += " It is landlocked.";
+    return s;
+  }
+
+  function closeOverlay() {
+    overlay.classList.remove("show");
+    if (activeNode) { activeNode.classList.remove("active"); activeNode = null; }
+    autoRotate = true;
+  }
+
+  // ---- Drag to rotate + scroll to zoom ----
+  let suppressClick = false;
+
+  function setupInteraction() {
+    const node = svg.node();
+
+    const drag = d3.drag()
+      .on("start", () => {
+        autoRotate = false;
+        node.classList.add("dragging");
+        suppressClick = false;
+      })
+      .on("drag", (event) => {
+        suppressClick = true;
+        const k = 0.25 * (480 / projection.scale()) * 1.0;
+        const r = projection.rotate();
+        projection.rotate([
+          r[0] + event.dx * k,
+          clamp(r[1] - event.dy * k, -90, 90),
+          r[2]
+        ]);
+        redraw();
+        tooltip.classList.remove("show");
+      })
+      .on("end", () => {
+        node.classList.remove("dragging");
+        setTimeout(() => { suppressClick = false; }, 50);
+      });
+
+    svg.call(drag);
+
+    const zoom = d3.zoom()
+      .scaleExtent([0.6, 6])
+      .filter(event => event.type === "wheel")
+      .on("zoom", (event) => {
+        const base = Math.min(width, height) / 2.3;
+        projection.scale(base * event.transform.k);
+        svg.select(".halo").attr("r", projection.scale() + 14);
+        redraw();
+      });
+
+    svg.call(zoom);
+  }
+
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+  // ---- Resize ----
+  window.addEventListener("resize", () => {
+    width = window.innerWidth;
+    height = window.innerHeight;
+    svg.attr("width", width).attr("height", height).attr("viewBox", [0, 0, width, height]);
+    projection.translate([width / 2, height / 2]);
+    svg.select(".halo").attr("cx", width / 2).attr("cy", height / 2);
+    redraw();
+  });
+
+})();
+</script>
+</body>
+</html>
